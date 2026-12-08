@@ -41,7 +41,7 @@ import {
   sha256Base64Url,
   type Session,
 } from "./session";
-import { getUser, login, refresh, YazioApiError, type YazioToken } from "./yazio/api";
+import { getUser, login, YazioApiError, type YazioToken } from "./yazio/api";
 
 const SCOPE = "mcp";
 const CODE_TTL_SECONDS = 5 * 60;
@@ -315,12 +315,20 @@ async function handleToken(request: Request, env: Env): Promise<Response> {
        * afresh costs one request and disturbs nothing. Credentials come with
        * every renewal because this connector's OAuth client id and secret are
        * the Yazio email and password.
+       *
+       * A renewal without them is refused rather than spent on the refresh
+       * grant: the client then runs the authorization flow again, which costs
+       * the user one click and never logs their phone out.
        */
       const { email, password } = readClientCredentials(form, request);
-      const renewed =
-        email && password ? await login(email, password) : await refresh(stored.refreshToken);
+      if (!email || !password) {
+        return oauthErrorResponse(
+          "invalid_grant",
+          "Renewal needs the connector's client id and secret. Connect again.",
+        );
+      }
 
-      return jsonResponse(await issueTokens(renewed, profile));
+      return jsonResponse(await issueTokens(await login(email, password), profile));
     }
 
     if (grantType !== "authorization_code") {

@@ -199,6 +199,18 @@ log(
 expect("refresh_token grant", refreshed.status, 200);
 accessToken = refreshed.body.access_token ?? accessToken;
 
+// Without the client credentials there is no way to renew but Yazio's refresh
+// grant, which would log the phone out — so the Worker must refuse instead.
+const bareRefresh = await tokenRequest({
+  grant_type: "refresh_token",
+  refresh_token: refreshed.body.refresh_token ?? issued.body.refresh_token,
+});
+log(
+  "/token (refresh without credentials)",
+  `${bareRefresh.status} ${JSON.stringify(bareRefresh.body)}`,
+);
+expect("renewal without credentials is refused", bareRefresh.body.error, "invalid_grant");
+
 const registration = await fetch(`${server}/register`, {
   method: "POST",
   headers: { "content-type": "application/json" },
@@ -301,7 +313,14 @@ log(
     .map((tool) => `${tool.name}(${Object.keys(tool.inputSchema?.properties ?? {}).join(", ")})`)
     .join("\n"),
 );
-expect("number of tools", tools.length, 15);
+// 15 Yazio tools, plus 8 recipe tools when the Worker has its D1 recipe store.
+const recipeTools = tools.some((tool) => tool.name === "log_recipe_portion");
+expect("number of tools", tools.length, recipeTools ? 23 : 15);
+
+if (recipeTools) {
+  log("get_meal_plan", toolText(await call("get_meal_plan", {})));
+  log("list_recipes (Bolognese)", toolText(await call("list_recipes", { query: "Bolognese" })));
+}
 
 log("get_goals", toolText(await call("get_goals", {})));
 log("get_daily_summary (day)", toolText(await call("get_daily_summary", {})));

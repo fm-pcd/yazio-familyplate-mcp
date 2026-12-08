@@ -28,7 +28,8 @@
  *   which is worth passing on verbatim — hence `YazioApiError.body`;
  * - a **refresh invalidates the access token it replaces**, immediately: any
  *   client still holding the old one is answered
- *   `401 {"message":"Invalid credentials."}`.
+ *   `401 {"message":"Invalid credentials."}`. This connector therefore never
+ *   uses the refresh grant; it signs in again instead (see `src/oauth.ts`).
  */
 
 import { z } from "zod";
@@ -119,6 +120,9 @@ const TokenResponse = z.object({
 export type Sex = "male" | "female";
 
 const UserResponse = z.object({
+  // Account identity, for tying the recipe store to one Yazio account.
+  uuid: z.string().nullish(),
+  email: z.string().nullish(),
   country: z.string().nullish(),
   food_database_country: z.string().nullish(),
   timezone_offset: z.number().nullish(),
@@ -362,10 +366,6 @@ async function requestToken(form: Record<string, string>): Promise<YazioToken> {
 /** Exchange an email and password for a token pair (Yazio has no other grant). */
 export function login(email: string, password: string): Promise<YazioToken> {
   return requestToken({ grant_type: "password", username: email, password });
-}
-
-export function refresh(refreshToken: string): Promise<YazioToken> {
-  return requestToken({ grant_type: "refresh_token", refresh_token: refreshToken });
 }
 
 export function getUser(token: string): Promise<YazioUser> {

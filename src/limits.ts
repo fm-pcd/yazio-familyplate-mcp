@@ -26,6 +26,12 @@ export interface Env {
   TOKEN_LIMIT?: RateLimit;
   /** The MCP endpoint, keyed by session. */
   MCP_LIMIT?: RateLimit;
+  /** POST /sync/family-plate, keyed by client IP. */
+  SYNC_LIMIT?: RateLimit;
+  /** Recipe store for the Family Plate tools. */
+  DB?: D1Database;
+  /** Bearer secret Family Plate presents on /sync/family-plate. */
+  SYNC_SECRET?: string;
 }
 
 /** Every caller Cloudflare gave no IP for shares this one, rather than a key of "". */

@@ -29,9 +29,26 @@
       "namespace_id": "1002",
       "simple": { "limit": 60, "period": 60 },
     },
+    // POST /sync/family-plate, per client IP. A full sync from Family Plate is
+    // about 15 chunked requests; this leaves room for that and caps guessing.
+    {
+      "name": "SYNC_LIMIT",
+      "namespace_id": "1003",
+      "simple": { "limit": 30, "period": 60 },
+    },
   ],
 
-  // Nothing else to configure: no secrets, no variables, no storage. Every user
-  // signs in with their own Yazio account through the connector's OAuth fields,
-  // and "today" comes from their Yazio profile.
+  // Recipe store for the Family Plate tools: recipes, meal plan, ingredient
+  // mappings and the Yazio products made from recipes. No credentials.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "yazio-recipes",
+      "database_id": "a7fab1ad-2fd5-4ecb-9e59-1296ea094fbc",
+      "migrations_dir": "migrations",
+    },
+  ],
+
+  // Secrets (set with `wrangler secret put`, never in this file):
+  //   SYNC_SECRET — bearer token Family Plate presents on /sync/family-plate.
 }

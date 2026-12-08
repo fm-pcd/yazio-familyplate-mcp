@@ -157,12 +157,17 @@ describe("the refresh grant", () => {
       new Request("https://connector.test/token", {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          client_id: "someone@example.com",
+          client_secret: "hunter2",
+        }),
       }),
       {},
     );
 
-  it("spends the one-shot Yazio token on nothing but the refresh itself", async () => {
+  it("spends nothing but the sign-in on a renewal", async () => {
     stubYazio();
     const carried = carry({
       refreshToken: "yazio-refresh-1",
@@ -174,8 +179,8 @@ describe("the refresh grant", () => {
     const response = await post(carried);
     const issued = await issuedBy(response);
 
-    // One request, and it is the grant. A second call here could fail after the
-    // old refresh token was already burnt, stranding the user.
+    // One request, and it is the sign-in. The profile travels in the refresh
+    // token, so nothing else is asked of Yazio.
     expect(paths).toEqual(["/v20/oauth/token"]);
 
     const session = decodeSession(issued.access_token);
@@ -204,11 +209,23 @@ describe("the refresh grant", () => {
     expect(grants).toEqual(["password"]);
   });
 
-  it("falls back to the refresh grant when no credentials came with the renewal", async () => {
+  it("never spends Yazio's refresh grant, even when no credentials came with the renewal", async () => {
     stubYazio();
-    await post(carry({ refreshToken: "yazio-refresh-1", country: "RU", sex: "male" }));
+    const response = await handleOAuthRequest(
+      new Request("https://connector.test/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: carry({ refreshToken: "yazio-refresh-1", country: "RU", sex: "male" }),
+        }),
+      }),
+      {},
+    );
 
-    expect(grants).toEqual(["refresh_token"]);
+    expect(response!.status).toBe(400);
+    expect(await response!.json()).toMatchObject({ error: "invalid_grant" });
+    expect(paths).toEqual([]);
   });
 
   it("hands back a refresh token that carries the profile on to the next one", async () => {
@@ -234,7 +251,7 @@ describe("the refresh grant", () => {
     expect(decodeSession(issued.access_token)?.country).toBe("DE");
   });
 
-  it("tells the client to start over when Yazio refuses the refresh", async () => {
+  it("tells the client to start over when Yazio refuses the sign-in", async () => {
     stubRefusal();
     const response = await post(carry({ refreshToken: "spent", country: "RU", sex: "male" }));
 
