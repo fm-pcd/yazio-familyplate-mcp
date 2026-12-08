@@ -26,7 +26,8 @@ import {
   formatSuggested,
 } from "./format";
 import type { Session } from "./session";
-import { YazioApiError, YazioShapeError } from "./yazio/api";
+import { toolError } from "./errors";
+import { registerRecipeTools } from "./recipes/tools";
 import { MEALS } from "./yazio/meals";
 import { NUTRIENTS, PRODUCT_CATEGORIES, SERVING_NAMES, YazioService } from "./yazio/service";
 
@@ -53,6 +54,14 @@ Amounts are grams, or ml for drinks. Dates default to today.
 After writing anything to the diary, tell the user the macros of that meal, the day's macros totals so far
 and the calories left.`;
 
+/** Added when the recipe store is bound: Family Plate dishes go through the recipe tools. */
+const RECIPE_INSTRUCTIONS = `
+
+Home-cooked dishes come from Family Plate, the user's meal planner. For any dish cooked from a Family
+Plate recipe, always use log_recipe_portion instead of log_food or quick_add_food — it knows the real
+ingredients. "What did we plan today" is get_meal_plan. Recipe tools may answer with questions; ask
+them all in one short sentence.`;
+
 /** Said in both write tools, because that is where the model decides what to report. */
 const REPORT_BACK =
   "After logging, tell the user three things: the macros of this meal, the day's macros totals so far, " +
@@ -69,55 +78,27 @@ function text(body: string) {
   return { content: [{ type: "text" as const, text: body }] };
 }
 
-/** Yazio refuses a write whose user agent it does not recognise. */
-function isVersionBlocked(error: YazioApiError): boolean {
-  return error.status === 403 && error.body.includes("version_blocked");
-}
-
-/** A session Yazio has invalidated; only a new token gets past it. */
-function isSessionRejected(error: unknown): boolean {
-  return error instanceof YazioApiError && error.status === 401;
-}
-
-function describe(error: unknown): string {
-  if (error instanceof YazioApiError) {
-    const detail = error.body ? ` It said: ${error.body}` : "";
-    if (isSessionRejected(error)) return `Yazio no longer accepts this session.${detail}`;
-    if (isVersionBlocked(error)) {
-      return (
-        "Yazio refused the write because it does not recognise this client. That is a bug in " +
-        "the connector, not something the user can fix."
-      );
-    }
-    return `Yazio answered ${error.status}.${detail}`;
-  }
-
-  if (error instanceof YazioShapeError) {
-    return `Yazio answered in an unexpected shape; its API is unofficial and may have changed. ${error.message}`;
-  }
-
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** Turn an upstream failure into a readable tool error instead of a crash. */
-function toolError(error: unknown, onSessionRejected?: () => void) {
-  if (isSessionRejected(error)) onSessionRejected?.();
-  return { content: [{ type: "text" as const, text: describe(error) }], isError: true };
-}
-
 /**
  * @param onSessionRejected called when Yazio turns the session down, so the
  * Worker can answer 401 and have the client renew instead of leaving the user
  * to reconnect by hand.
  */
-export function createServer(session: Session, onSessionRejected?: () => void): McpServer {
+export function createServer(
+  session: Session,
+  onSessionRejected?: () => void,
+  recipeDb?: D1Database,
+): McpServer {
   const server = new McpServer(
     { name: "yazio", title: "Yazio food and calorie diary", version: "1.0.0" },
-    { instructions: INSTRUCTIONS },
+    { instructions: recipeDb ? INSTRUCTIONS + RECIPE_INSTRUCTIONS : INSTRUCTIONS },
   );
 
   const yazio = new YazioService(session);
   const today = todayAtOffset(session.timezoneOffsetMinutes ?? 0);
+
+  if (recipeDb) {
+    registerRecipeTools(server, { db: recipeDb, session, yazio, today, onSessionRejected });
+  }
 
   server.registerTool(
     "search_products",

@@ -2,8 +2,8 @@
  * End-to-end check against a real Yazio account.
  *
  * Runs every path the tools expose and prints exactly the text a model would
- * receive. It logs one test entry and deletes it again, so the diary is left as
- * it was.
+ * receive. It logs test entries and a test recipe and deletes them again, so
+ * the diary and the food list are left as they were.
  *
  *   YAZIO_EMAIL=... YAZIO_PASSWORD=... bun run smoke
  *
@@ -25,10 +25,14 @@ import {
   formatSearchHits,
   formatSuggested,
 } from "../src/format";
+import { formatLoggedPortion, formatMatch } from "../src/recipes/format";
+import { RecipeService } from "../src/recipes/service";
+import { applySync, SyncBody } from "../src/recipes/sync";
 import { offsetMinutes, type Session } from "../src/session";
 import { getUser, login } from "../src/yazio/api";
 import type { Meal } from "../src/yazio/meals";
 import { YazioService } from "../src/yazio/service";
+import { createTestDb } from "./d1";
 
 // Bun loads .env by itself, so both sources land in Bun.env.
 const { YAZIO_EMAIL: email, YAZIO_PASSWORD: password } = Bun.env;
@@ -178,6 +182,85 @@ if (stillMine) throw new Error(`"${removed.name}" is still in the user's own foo
 section("delete_product", `Removed "${removed.name}" from the user's own foods.`);
 
 section("get_goals", formatGoals(await yazio.goals(today)));
+
+// --- Family Plate recipe tools -------------------------------------------
+// A test recipe in a throwaway local copy of the recipe store: matched against
+// the real catalogue, made a Yazio food, logged, and then all of it removed —
+// diary entry, food, recipe.
+
+section(
+  "account identity",
+  `Yazio reports ${user.uuid ? "a uuid" : user.email ? "only an email" : "NO id"} for tying recipes to this account.`,
+);
+
+const { db: recipeDb } = createTestDb();
+const testRecipe = {
+  family_plate_id: "smoke-test-recipe",
+  name: "Smoke-Test Linsen-Bolognese",
+  servings: 3,
+  ingredients: [
+    { name: "Rote Linsen", amount: 250, unit: "g" },
+    { name: "Passierte Tomaten", amount: 500, unit: "ml" },
+    { name: "Karotte", amount: 2, unit: "Stück" },
+    { name: "Vollkornnudeln", amount: 400, unit: "g" },
+    { name: "Zwiebel", amount: 1, unit: "Stück" },
+    { name: "Knoblauch", amount: 2, unit: "Zehen" },
+    { name: "Olivenöl", amount: 2, unit: "EL" },
+    { name: "Tomatenmark", amount: 2, unit: "EL" },
+    { name: "Salz" },
+    { name: "Pfeffer" },
+  ],
+};
+await applySync(recipeDb, SyncBody.parse({ recipes: [testRecipe] }));
+const recipes = new RecipeService(recipeDb, session, yazio);
+await recipes.assertOwner();
+
+const found2 = await recipes.lookup("Linsen-Bolognese", today, meal);
+if (found2.kind !== "found") throw new Error(`Recipe lookup failed: ${JSON.stringify(found2)}`);
+const recipeId = found2.recipe.id;
+
+const firstMatch = await recipes.match(recipeId);
+section(
+  `match_ingredients (${testRecipe.ingredients.length} ingredients, ${firstMatch.open.length} questions)`,
+  formatMatch(firstMatch),
+);
+
+const loggedRecipe = await recipes.logPortion({
+  recipeId,
+  date: today,
+  meal,
+  grams: 300,
+  acceptSuggestions: true,
+});
+section("log_recipe_portion", formatLoggedPortion(loggedRecipe, today, meal));
+if (!loggedRecipe.entry || !loggedRecipe.product.version) {
+  throw new Error("log_recipe_portion wrote nothing.");
+}
+
+const again = await recipes.logPortion({ recipeId, date: today, meal, portions: 1 });
+if (again.product.created) throw new Error("Logging the recipe again made a second Yazio food!");
+section("log_recipe_portion (again)", formatLoggedPortion(again, today, meal));
+
+const recipeEntries = [loggedRecipe.entry.entryId, again.entry!.entryId];
+const recipeDiary = await yazio.diary(today);
+for (const entryId of recipeEntries) {
+  const row = recipeDiary.entries.find((entry) => entry.entryId === entryId);
+  if (!row || row.meal !== meal)
+    throw new Error(`Recipe entry ${entryId} is not in the diary as ${meal}.`);
+}
+
+await yazio.deleteEntries(recipeEntries);
+const recipeFood = loggedRecipe.product.version.yazio_product_id;
+await yazio.deleteProduct(recipeFood);
+await applySync(recipeDb, SyncBody.parse({ deleted_recipe_ids: [testRecipe.family_plate_id] }));
+const leftovers = (await yazio.diary(today)).entries.filter((entry) =>
+  recipeEntries.includes(entry.entryId),
+);
+if (leftovers.length > 0) throw new Error("A recipe test entry was not deleted — check the diary!");
+if ((await yazio.ownProducts(100)).some((item) => item.id === recipeFood)) {
+  throw new Error("The recipe test food is still in the user's own foods!");
+}
+section("recipe cleanup", "Removed 2 diary entries, the test food and the test recipe.");
 
 section(
   "dates",

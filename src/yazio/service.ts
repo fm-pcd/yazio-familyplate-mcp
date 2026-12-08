@@ -146,6 +146,8 @@ interface NewProduct {
   category: string;
   per100: Nutrients;
   servings: Serving[];
+  /** More nutrients per 100 base units, by Yazio key (`nutrient.sugar`, …). */
+  extraPer100?: Record<string, number>;
 }
 
 const ENERGY = "energy.energy";
@@ -519,7 +521,14 @@ export class YazioService {
       category: input.category,
       base_unit: baseUnit,
       is_private: true,
-      nutrients: perBaseUnit(per100Values),
+      nutrients: {
+        ...Object.fromEntries(
+          Object.entries(input.extraPer100 ?? {})
+            .filter(([, value]) => Number.isFinite(value) && value >= 0)
+            .map(([key, value]) => [key, value / 100]),
+        ),
+        ...perBaseUnit(per100Values),
+      },
       servings,
     });
 

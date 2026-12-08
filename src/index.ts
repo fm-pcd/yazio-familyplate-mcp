@@ -7,9 +7,11 @@
  *   /                     — MCP over HTTP, behind a bearer token
  *   /health               — unauthenticated liveness check
  *
- * Nothing to configure: no secrets, no variables, no storage. Every user brings
- * their own Yazio account. The only bindings are the rate limiters, which live
- * entirely in `wrangler.jsonc` and need no provisioning — see `src/limits.ts`.
+ *   /sync/family-plate    — Family Plate pushes recipes and its plan (SYNC_SECRET)
+ *
+ * Every user brings their own Yazio account. The recipe tools add a D1
+ * database (`DB`) and the `SYNC_SECRET` Family Plate signs its pushes with;
+ * without them the connector is the plain Yazio one.
  */
 
 import { createMcpHandler, type McpHttpHandler } from "@modelcontextprotocol/server";
@@ -22,7 +24,29 @@ import {
   publicMcpUrl,
   sessionRejectedResponse,
 } from "./oauth";
+import { RecipeDb } from "./recipes/db";
+import { handleSync } from "./recipes/sync";
 import { decodeSession } from "./session";
+
+/** For GET /health: is the recipe store there, filled, and claimed by an account? */
+async function recipeStatus(env: Env) {
+  if (!env.DB) return { enabled: false };
+  try {
+    const store = new RecipeDb(env.DB);
+    const [stats, owner] = await Promise.all([store.stats(), store.setting("owner")]);
+    return {
+      enabled: true,
+      sync_secret_set: Boolean(env.SYNC_SECRET),
+      last_sync: stats.lastSync,
+      recipes: stats.recipes,
+      planned_meals: stats.planned,
+      yazio_products: stats.yazioProducts,
+      yazio_account_linked: owner !== null,
+    };
+  } catch {
+    return { enabled: true, error: "database not ready (migrations applied?)" };
+  }
+}
 
 /**
  * MCP answers on the bare origin, so the connector is added to Claude by host
@@ -45,22 +69,37 @@ const MCP_ROUTE = "/";
  */
 const rejected = new Set<string>();
 
+/**
+ * The recipe database binding. The handler is built once per isolate, before
+ * any request's `env` is in sight, and every request of an isolate sees the
+ * same binding — so it is kept here as the first request arrives.
+ */
+let recipeDb: D1Database | undefined;
+
 const handler: McpHttpHandler = createMcpHandler((ctx) => {
   const token = ctx.authInfo?.token;
   const session = token ? decodeSession(token) : null;
   if (!session || !token) {
     throw new Error("The MCP handler was reached without a valid session.");
   }
-  return createServer(session, () => rejected.add(token));
+  return createServer(session, () => rejected.add(token), recipeDb);
 });
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    recipeDb ??= env.DB;
+
     if (url.pathname === "/health" && request.method === "GET") {
-      return Response.json({ status: "ok", mcp_endpoint: publicMcpUrl(request).toString() });
+      return Response.json({
+        status: "ok",
+        mcp_endpoint: publicMcpUrl(request).toString(),
+        family_plate: await recipeStatus(env),
+      });
     }
+
+    if (url.pathname === "/sync/family-plate") return handleSync(request, env);
 
     const oauth = await handleOAuthRequest(request, env);
     if (oauth) return oauth;

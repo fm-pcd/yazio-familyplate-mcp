@@ -7,7 +7,6 @@ import {
   getNutrientDaily,
   getProduct,
   login,
-  refresh,
   searchProducts,
   setWaterIntake,
   YazioApiError,
@@ -78,18 +77,6 @@ describe("login", () => {
 
     expect(failure).toBeInstanceOf(YazioApiError);
     expect((failure as YazioApiError).status).toBe(401);
-  });
-});
-
-describe("refresh", () => {
-  it("uses Yazio's own refresh grant, without the password", async () => {
-    stubFetch(token);
-    await refresh("refresh-1");
-
-    const form = new URLSearchParams(calls[0].body);
-    expect(form.get("grant_type")).toBe("refresh_token");
-    expect(form.get("refresh_token")).toBe("refresh-1");
-    expect(form.get("password")).toBeNull();
   });
 });
 

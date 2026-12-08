@@ -1,8 +1,15 @@
-# yazio-mcp
+# yazio-familyplate-mcp
 
-A remote MCP server that gives Claude access to a [Yazio](https://www.yazio.com/) food diary:
-search the product catalogue, log what you ate, read the diary, and check calories and macros
-against your goals.
+A fork of [iamnalinor/yazio-mcp](https://github.com/iamnalinor/yazio-mcp): a remote MCP server that
+gives Claude access to a [Yazio](https://www.yazio.com/) food diary — search the product catalogue,
+log what you ate, read the diary, check calories and macros against your goals — plus the recipes
+and meal plan of **Family Plate**, so a home-cooked dish is logged with its real ingredients:
+
+> "Ich hatte heute Mittag die Linsen-Bolognese, ungefähr 300 Gramm."
+
+Claude finds the recipe, computes its nutrition per 100 g, creates it once as your own Yazio food,
+logs 300 g as lunch and reports the macros and the calories left. See
+[Family Plate recipes](#family-plate-recipes).
 
 It runs as a **custom connector** in claude.ai (web, desktop, mobile), and works the same way in
 ChatGPT and Codex — the client calls it from its side, so there is nothing to run locally.
@@ -46,8 +53,9 @@ Settings → Connectors → **Add custom connector**:
 
 Claude then runs the OAuth flow by itself. There is no login page and none is needed: those two
 fields already are the credentials. The Worker exchanges them with Yazio once, hands Claude back
-Yazio's own 48-hour token, and forgets both. Claude renews it through Yazio's refresh grant, so the
-password is never sent again.
+Yazio's own 48-hour token, and forgets both. To renew, Claude presents the same client id and secret
+again and the Worker signs in afresh — it never uses Yazio's refresh grant, which would log your
+phone out (see Security).
 
 ### Or add it to ChatGPT
 
@@ -103,13 +111,100 @@ If you don't have password (e.g. registered via Google), reset it [here](https:/
 Every write answers with the macros of that meal, the day's totals so far and the calories left, so
 Claude can report them back without a second call.
 
+## Family Plate recipes
+
+Family Plate (the family's meal planner, running on a Mac at home) pushes its recipes and accepted
+meal plan to this Worker; the Worker keeps them in D1. Nothing ever calls into the home network, and
+logging works with the Mac switched off.
+
+| Tool                       | What it does                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `log_recipe_portion`       | The voice tool: dish as said (or "planned"), grams or portions, meal → logged        |
+| `get_meal_plan`            | What is planned for a day or range, with recipe ids                                  |
+| `list_recipes`             | Forgiving name search over the recipes, with their Yazio status                      |
+| `get_recipe`               | Ingredients, the Yazio product each counts as, nutrition per 100 g and per portion   |
+| `import_recipe`            | A recipe from outside Family Plate, from a structured ingredient list                |
+| `match_ingredients`        | Ingredient → Yazio product + grams; unsure ones come back as questions (≤ 3 options) |
+| `compute_recipe_nutrition` | kcal, protein, carbs, fat, fibre, sugar per 100 g and per portion                    |
+| `sync_recipe_to_yazio`     | Create the recipe as your own Yazio food, or return the current version              |
+
+How it works:
+
+- **Matching.** Each ingredient is searched in Yazio's catalogue; raw, generic, verified foods win.
+  A near tie with clearly different calories, or a line with no usable amount, becomes a question.
+  Answers are remembered per ingredient for every recipe. Salt, pepper, herbs and water never cost a
+  question.
+- **Grams.** g/kg/ml/l convert exactly (oil and honey with a density); EL/TL/Prise by food; pieces
+  ("2 Karotten", "2 Zehen") from a weight you taught it, the product's piece size in Yazio, or a
+  table of typical weights.
+- **Weight.** Per-100 values are against the raw ingredient sum, or the weighed cooked dish when
+  known (`cooked_weight_g`, from Family Plate or said aloud) — which matters for pasta, rice, pulses.
+- **Versions.** The Yazio food is made once and reused. When a recipe's nutrition changes, a new
+  version ("… (v2)") is made and the old one leaves your food list; entries already logged keep
+  their values.
+- **One account.** The first Yazio account that uses the recipe tools owns them (stored as a hash);
+  any other account is refused. Session tokens are unsigned, so every call confirms the account with
+  Yazio itself.
+
+### Setup
+
+```bash
+bunx wrangler d1 create yazio-recipes            # put the id into wrangler.jsonc
+bunx wrangler d1 migrations apply yazio-recipes --remote
+openssl rand -hex 32 | bunx wrangler secret put SYNC_SECRET
+bun run deploy
+```
+
+In Family Plate's gitignored `backend/.env`:
+
+```
+FAMILYPLATE_SYNC_URL=https://<your-worker>.workers.dev
+FAMILYPLATE_SYNC_SECRET=<the same secret>
+```
+
+Restart Family Plate: it sends everything once, then every change as it happens. Changes made while
+the Worker is unreachable wait in a local outbox and go out on the next try or start.
+`GET /health` shows the last sync, the recipe count and whether an account is linked.
+
+### `POST /sync/family-plate`
+
+`Authorization: Bearer <SYNC_SECRET>` (compared in constant time; 30 requests a minute per IP).
+
+```jsonc
+{
+  "recipes": [
+    {
+      "family_plate_id": "…",
+      "name": "…",
+      "servings": 3,
+      "cooked_weight_g": null,
+      "ingredients": [{ "name": "Rote Linsen", "amount": 250, "unit": "g" }],
+    },
+  ],
+  "deleted_recipe_ids": ["…"],
+  "meal_plan": [
+    { "id": "…", "date": "2026-12-08", "meal": "lunch", "recipe_id": "…", "note": null },
+  ],
+  "deleted_meal_plan_ids": ["…"],
+  "full": false, // true: drop recipes / plan entries not in all_recipe_ids / all_meal_plan_ids
+  "all_recipe_ids": ["…"],
+  "all_meal_plan_ids": ["…"],
+}
+```
+
+Answers `{ created, updated, unchanged, deleted, meal_plan: { upserted, deleted } }`. Unchanged
+recipes cost no write.
+
 ## Security
 
 - **Your Yazio password goes to whoever runs the Worker.** Yazio offers third parties no OAuth,
   only a password grant, so there is no way around it. Deploy your own Worker rather than trusting
   someone else's.
-- **Nothing is stored.** No database, no credential logging. The password exists only for
-  the duration of one `/token` request. Obtained token is returned to Claude.
+- **No credentials are stored.** No credential logging. The password exists only for the duration
+  of one `/token` request; the token goes back to Claude. The D1 recipe store holds recipes, the
+  meal plan, ingredient mappings and Yazio product ids — and a hash of the owning account.
+- **`SYNC_SECRET`** lives only as a Worker secret and in Family Plate's gitignored `.env`. Rotate it
+  with `wrangler secret put SYNC_SECRET` if it may have leaked.
 - **`/token` is an unauthenticated login proxy**, so it is rate-limited: 10 requests a minute per
   IP, and 60 a minute per session on the MCP endpoint.
 - **The Yazio API is unofficial** (`https://yzapi.yazio.com/v20`) and can change without notice. It
@@ -118,6 +213,8 @@ Claude can report them back without a second call.
 - **A Yazio refresh invalidates every access token on the account**, not just the one it replaces —
   including the session on your phone, and the phone's own refresh kills this one. Two things follow.
   The connector never calls Yazio's refresh grant: it signs in again instead, which disturbs nothing.
+  A renewal that arrives without the client id and secret is refused, so the client starts the
+  authorization flow again rather than spending a refresh.
   And when Yazio does turn a session down mid-call, the Worker answers `401` with
   `WWW-Authenticate`, so Claude renews and retries by itself rather than leaving you to reconnect.
 
